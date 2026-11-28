@@ -684,6 +684,7 @@ if(view&&ME){
   const ID=/^[\w-]{11}$/;
   const canHear=()=>sourceActive!==false&&sourceVisible!==false&&sceneMe!==false&&!document.hidden;
   function applyPersonalVolume(){
+    if(!canHear()||vm===null){yt.mute();return}
     if(vm===0)yt.mute();
     yt.setVolume(vm);
     if(vm>0)yt.unMute();
@@ -705,11 +706,11 @@ if(view&&ME){
         if(m.pa)yt.cueVideoById({videoId:cur,startSeconds:tm});
         else yt.loadVideoById({videoId:cur,startSeconds:tm});
       }else yt.stopVideo();
-    }else if(cur){
+    }else if(cur&&yt.getVideoData()?.video_id===cur){
       if(Math.abs(yt.getCurrentTime()-(m.tm||0))>3)yt.seekTo(m.tm||0,true);
       const ps=yt.getPlayerState();
       if(m.pa&&(ps===1||ps===3))yt.pauseVideo();
-      else if(!m.pa&&(ps===2||ps===5))yt.playVideo();
+      else if(!m.pa&&(ps===-1||ps===0||ps===2||ps===5))yt.playVideo();
     }
   }
   const personalSync=()=>{try{syncPersonal()}catch(e){}};
@@ -720,7 +721,14 @@ if(view&&ME){
   fetch('/obs/alerts',{cache:'no-store'}).then(r=>r.json()).then(m=>{if(!sceneUpdate)observeScene(m)}).catch(()=>{});
   window.onYouTubeIframeAPIReady=()=>{if(yt)return;yt=new YT.Player('yt',{width:'100%',height:'100%',
     playerVars:{autoplay:0,controls:0,rel:0,playsinline:1,origin:location.origin},
-    events:{onReady:()=>{ready=true;yt.mute();dbg('Плеер','готов');personalSync()},onError:e=>dbg('ОШИБКА YouTube',e.data)}})};
+    events:{onReady:()=>{ready=true;yt.mute();dbg('Плеер','готов');personalSync()},
+      onStateChange:e=>{
+        if(!ready)return;
+        applyPersonalVolume();
+        if(e.data===1&&lastState?.pa)yt.pauseVideo();
+        if(e.data===5)personalSync();
+      },
+      onError:e=>dbg('ОШИБКА YouTube',e.data)}})};
   loadYT();
   onmsg=m=>{
     if(m.t==='al'){sceneUpdate++;observeScene(m)}
@@ -743,7 +751,8 @@ if(view&&ME){
     if(C.vol>0)yt.unMute();
   }
   let ao=false;const aoSet=v=>{ao=!!v;box.classList.toggle('ao',ao)};aoSet(C.audio);
-  const st=()=>{box.classList.toggle('pz',!!(paused&&cur));let title='',tm=0,du=0;try{if(cur&&ready){title=(yt.getVideoData()||{}).title||'';tm=Math.floor(yt.getCurrentTime()||0);du=Math.floor(yt.getDuration()||0)}}catch(e){}
+  const loadedCurrent=()=>!!cur&&yt.getVideoData()?.video_id===cur.id;
+  const st=()=>{box.classList.toggle('pz',!!(paused&&cur));let title='',tm=0,du=0;try{if(ready&&cur?.started&&loadedCurrent()){title=(yt.getVideoData()||{}).title||'';tm=Math.floor(yt.getCurrentTime()||0);du=Math.floor(yt.getDuration()||0)}}catch(e){}
     send({t:'st',yt:ready?1:0,pa:paused?1:0,ao:ao?1:0,cur:cur?cur.id:null,ck:cur?cur.k:null,q:q.length,
       ql:q.map(x=>x.pl?{pl:1,k:x.k,name:x.name,n:x.items.length}:{id:x.id,u:x.u,k:x.k}),
       ap:ap?{k:ap.k,name:ap.name,pos:ap.pos,n:ap.items.length}:null,pk:cur&&cur.pk||null,cu:cur&&cur.u||'',ct:cur&&cur.t||'',title,tm,du,cut:cur&&cur.cut||0})};
@@ -760,7 +769,7 @@ if(view&&ME){
   function next(){
     if(!ready)return;
     cur=pick();paused=false;
-    if(cur){box.style.visibility='visible';applyViewerVolume();yt.loadVideoById(cur.id)}
+    if(cur){cur.started=false;cur.pauseOnStart=false;box.style.visibility='visible';applyViewerVolume();yt.loadVideoById(cur.id)}
     else{box.style.visibility='hidden';try{yt.stopVideo()}catch(e){}}
     st();
   }
@@ -781,8 +790,8 @@ if(view&&ME){
     else if(m.t==='skip')next();
     else if(m.t==='rm'){const i=q.findIndex(x=>x.k===m.k);if(i>=0){q.splice(i,1);st()}else if(cur&&cur.k===m.k)next()}
     else if(m.t==='vol'){C.vol=Math.max(0,Math.min(100,+m.v||0));dbg('громкость',C.vol+'%');if(ready)applyViewerVolume()}
-    else if(m.t==='pause'){if(ready&&cur){paused=true;try{yt.pauseVideo()}catch(e){}st()}}
-    else if(m.t==='resume'){if(ready&&cur){paused=false;try{yt.playVideo()}catch(e){}st()}}
+    else if(m.t==='pause'){if(ready&&cur){paused=true;cur.pauseOnStart=!cur.started;try{yt.pauseVideo()}catch(e){}st()}}
+    else if(m.t==='resume'){if(ready&&cur){paused=false;cur.pauseOnStart=false;try{yt.playVideo()}catch(e){}st()}}
     else if(m.t==='seek'){if(ready&&cur){try{yt.seekTo(Math.max(0,+m.s||0),true)}catch(e){}setTimeout(st,400)}}
     else if(m.t==='vis'){aoSet(m.a);st()}
   };
@@ -793,16 +802,21 @@ if(view&&ME){
       playerVars:{autoplay:1,controls:0,rel:0,playsinline:1,origin:location.origin},
       events:{onReady:()=>{ready=true;dbg('Плеер','готов');applyViewerVolume();next()},
         onStateChange:e=>{dbg('состояние плеера',e.data+' (1=играет, 2=пауза, 3=буфер, 0=конец, -1=не начато)');
-          if(e.data===1&&cur){cur.started=true;paused=false;st()}
-          if(e.data===2&&cur&&!paused){paused=true;st()}
-          if(e.data===0){if(cur)send({t:'done',k:cur.k});next()}},
+          if(!loadedCurrent())return;
+          if(e.data===1){
+            cur.started=true;
+            if(cur.pauseOnStart){cur.pauseOnStart=false;yt.pauseVideo();st();return}
+            paused=false;st();
+          }
+          if(e.data===2&&cur.started&&!paused){paused=true;st()}
+          if(e.data===0&&cur.started){send({t:'done',k:cur.k});next()}},
         onError:e=>{dbg('ОШИБКА YouTube',e.data);send({t:'err',code:e.data,id:cur&&cur.id,k:cur&&cur.k});next()}}});
   };
   loadYT();
   setInterval(st,3000);
   const STILL=20000;let stillAt=0;
   setInterval(()=>{
-    try{if(ready&&cur&&cur.started&&cur.cut&&yt.getCurrentTime()>=cur.cut){send({t:'done',k:cur.k});next()}}catch(e){}
+    try{if(ready&&cur&&cur.started&&loadedCurrent()&&cur.cut&&yt.getCurrentTime()>=cur.cut){send({t:'done',k:cur.k});next()}}catch(e){}
     let ps=-1;try{if(ready&&cur)ps=yt.getPlayerState()}catch(e){}
     if(!cur||ps===1||ps===3)stillAt=0;else if(!stillAt)stillAt=Date.now();
     const off=!!stillAt&&Date.now()-stillAt>STILL;
